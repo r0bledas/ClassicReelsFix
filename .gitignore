@@ -1,0 +1,19 @@
+# Extracted IPA & reference binaries
+work/
+ref/
+
+# Packaged IPAs & compiled binaries
+*.ipa
+*.ipa.zip
+*.dylib
+*.o
+
+# Signing certificates & profiles
+*.p12
+*.mobileprovision
+*.cer
+
+# macOS & Python
+.DS_Store
+__pycache__/
+*.pyc
