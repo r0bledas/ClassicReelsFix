@@ -12,8 +12,12 @@ All custom toggles are **disabled (`OFF`) by default** and integrated directly i
 - **Stories + Messages Merged Mode (Relaunch)** (`crf2_mergedStoriesMessages`)
   - Replaces the Home Feed post stream with the live **Messages (`IGDirectInboxViewController`)** list (Search, Notes, and Chats) pinned directly below the **Stories Tray**.
   - Programmatically initializes `IGMainAppScrollingContainerViewController`'s lazy Direct Inbox controller on cold launch so chats appear immediately without needing to swipe first.
+  - **Unified Hairline Separator + Live Collapsible Notes Dropdown (`CRFStoriesDividerView`):** Renders a crisp `1px` (`1 / scale`) split hairline divider (`──────────  Notes ▴ / ▾  ──────────`) between the Stories Tray and Messages. Tapping the `Notes` capsule smoothly expands or collapses the Instagram Notes row (`IGDirectNotesTrayRowViewModel`) in real time with haptic feedback and 2-way syncs with Regram's **Hide DM Active Bar** (`rgHideDMNotesTray`).
+  - **Seamless Stories & Chats Refresh Sync:** Suppresses `IGMainFeedViewController`'s duplicate pull-to-refresh spinner bar so tapping the **Home** icon refreshes Stories **in place** (and scrolls both Stories & Chats back to the top) with zero downward shift or chat overlap. Pulling down on the Messages list also refreshes **both Chats and Stories** simultaneously.
   - Hides the duplicate DM navigation header (`_navigationHeaderView`), removes the redundant top-right Messages icon from `IGMainAppHeaderView`, and locks right-to-left swiping into the empty Direct slot (while preserving left-to-right Story Camera swiping).
   - Tapping any chat pushes `IGDirectThreadViewController` onto the main navigation stack.
+- **Separator Only (Hide Notes Dropdown)** (`crf2_hideMergedNotesDropdown`)
+  - Optional toggle for Merged Mode that hides the interactive `Notes` capsule on the divider, leaving a pure full-width `1px` hairline separator between Stories and Messages.
 - **Hide All Feed Reels (Strict)** (`crf2_hideFeedReels`)
   - Filters out Clips/Sundial/Reels models (`IGFeedScrollableClipsModel`, `IGDiscoveryTopReelsModel`, `rgIsReelItem`, `isClipsMedia`, `clipsMetadata`, etc.) from `IGMainFeedListAdapterDataSource` (`objectsForListAdapter:`) from the very first startup pass.
 - **Hide 'Caught Up' Banner** (`crf2_hideEndOfFeed`)
@@ -76,6 +80,7 @@ xcrun --sdk iphoneos clang \
   -framework Foundation \
   -framework UIKit \
   -framework CoreGraphics \
+  -framework QuartzCore \
   -install_name "@executable_path/Frameworks/ClassicReelsFix.dylib" \
   -o work/Payload/Instagram.app/Frameworks/ClassicReelsFix.dylib \
   tweak/ClassicReelsFix.m

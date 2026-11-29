@@ -1,21 +1,24 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 
 // MARK: - Settings Keys (All OFF by default)
 
-static NSString *const kCRFHideFeedReelsKey       = @"crf2_hideFeedReels";
-static NSString *const kCRFHideEndOfFeedKey       = @"crf2_hideEndOfFeed";
-static NSString *const kCRFHideFeedSpinnerKey     = @"crf2_hideFeedSpinner";
-static NSString *const kCRFMergedStoriesMsgsKey   = @"crf2_mergedStoriesMessages";
-static NSString *const kCRFShowMessagesTabKey     = @"crf2_showMessagesTab";
-static NSString *const kCRFStartOnMessagesKey     = @"crf2_startOnMessagesTab";
-static NSString *const kCRFHideTopCreateKey       = @"crf2_hideTopCreateButton";
-static NSString *const kCRFHideDMCallsKey         = @"crf2_hideDMCalls";
-static NSString *const kCRFHideDMBlendKey         = @"crf2_hideDMBlend";
-static NSString *const kCRFHideDMLabelKey         = @"crf2_hideDMLabel";
+static NSString *const kCRFHideFeedReelsKey            = @"crf2_hideFeedReels";
+static NSString *const kCRFHideEndOfFeedKey            = @"crf2_hideEndOfFeed";
+static NSString *const kCRFHideFeedSpinnerKey          = @"crf2_hideFeedSpinner";
+static NSString *const kCRFMergedStoriesMsgsKey        = @"crf2_mergedStoriesMessages";
+static NSString *const kCRFHideMergedNotesDropdownKey  = @"crf2_hideMergedNotesDropdown";
+static NSString *const kCRFNotesCollapsedKey           = @"crf2_notesCollapsed";
+static NSString *const kCRFShowMessagesTabKey          = @"crf2_showMessagesTab";
+static NSString *const kCRFStartOnMessagesKey          = @"crf2_startOnMessagesTab";
+static NSString *const kCRFHideTopCreateKey            = @"crf2_hideTopCreateButton";
+static NSString *const kCRFHideDMCallsKey              = @"crf2_hideDMCalls";
+static NSString *const kCRFHideDMBlendKey              = @"crf2_hideDMBlend";
+static NSString *const kCRFHideDMLabelKey              = @"crf2_hideDMLabel";
 
 static BOOL crf_boolPref(NSString *key) {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
@@ -51,6 +54,244 @@ static BOOL crf_regramBoolPref(NSString *key) {
     }
     return [[NSUserDefaults standardUserDefaults] boolForKey:key];
 }
+
+static void crf_setRegramBoolPref(NSString *key, BOOL value) {
+    @try {
+        Class mgrCls = objc_getClass("RGSettingsManager");
+        if (mgrCls) {
+            SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+            if ([mgrCls respondsToSelector:sharedSel]) {
+                id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrCls, sharedSel);
+                SEL saverSel = NSSelectorFromString(@"saver");
+                if (mgr && [mgr respondsToSelector:saverSel]) {
+                    id saver = ((id (*)(id, SEL))objc_msgSend)(mgr, saverSel);
+                    SEL setSel = NSSelectorFromString(@"setObject:forKey:");
+                    if (saver && [saver respondsToSelector:setSel]) {
+                        ((void (*)(id, SEL, id, id))objc_msgSend)(saver, setSel, @(value), key);
+                    }
+                }
+            }
+        }
+    } @catch (__unused NSException *ex) {
+    }
+    [[NSUserDefaults standardUserDefaults] setBool:value forKey:key];
+}
+
+// Syncs Notes collapsed state 2-way with Regram's "Hide DM Active Bar" (rgHideDMNotesTray)
+static BOOL crf_isNotesCollapsed(void) {
+    @try {
+        Class mgrCls = objc_getClass("RGSettingsManager");
+        SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+        if (mgrCls && [mgrCls respondsToSelector:sharedSel]) {
+            id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrCls, sharedSel);
+            SEL saverSel = NSSelectorFromString(@"saver");
+            if (mgr && [mgr respondsToSelector:saverSel]) {
+                id saver = ((id (*)(id, SEL))objc_msgSend)(mgr, saverSel);
+                SEL objSel = NSSelectorFromString(@"objectForKey:");
+                if (saver && [saver respondsToSelector:objSel]) {
+                    id val = ((id (*)(id, SEL, id))objc_msgSend)(saver, objSel, @"rgHideDMNotesTray");
+                    if ([val respondsToSelector:@selector(boolValue)]) {
+                        return [val boolValue];
+                    }
+                    return NO;
+                }
+            }
+        }
+    } @catch (__unused NSException *ex) {
+    }
+    return crf_boolPref(kCRFNotesCollapsedKey);
+}
+
+static void crf_setNotesCollapsed(BOOL collapsed) {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults setBool:collapsed forKey:kCRFNotesCollapsedKey];
+    crf_setRegramBoolPref(@"rgHideDMNotesTray", collapsed);
+    [defaults synchronize];
+}
+
+// MARK: - Unified Stories Hairline Separator + Collapsible Notes Dropdown View
+
+@interface CRFStoriesDividerView : UIView
+@property (nonatomic, strong) UIView *leftLine;
+@property (nonatomic, strong) UIView *rightLine;
+@property (nonatomic, strong) UIButton *pillButton;
+@property (nonatomic, strong) UIView *capsuleView;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UIImageView *chevronView;
+@property (nonatomic, copy) void (^onToggleNotes)(void);
+- (void)refreshStateAnimated:(BOOL)animated;
+@end
+
+@implementation CRFStoriesDividerView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor clearColor];
+        self.clipsToBounds = NO;
+
+        UIColor *lineColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+            return (tc.userInterfaceStyle == UIUserInterfaceStyleDark)
+                ? [UIColor colorWithWhite:1.0 alpha:0.15]
+                : [UIColor colorWithWhite:0.0 alpha:0.12];
+        }];
+
+        UIColor *capsuleBg = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+            return (tc.userInterfaceStyle == UIUserInterfaceStyleDark)
+                ? [UIColor colorWithWhite:1.0 alpha:0.08]
+                : [UIColor colorWithWhite:0.0 alpha:0.05];
+        }];
+
+        UIColor *textColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+            return (tc.userInterfaceStyle == UIUserInterfaceStyleDark)
+                ? [UIColor colorWithWhite:1.0 alpha:0.75]
+                : [UIColor colorWithWhite:0.0 alpha:0.68];
+        }];
+
+        _leftLine = [[UIView alloc] initWithFrame:CGRectZero];
+        _leftLine.backgroundColor = lineColor;
+        _leftLine.userInteractionEnabled = NO;
+        [self addSubview:_leftLine];
+
+        _rightLine = [[UIView alloc] initWithFrame:CGRectZero];
+        _rightLine.backgroundColor = lineColor;
+        _rightLine.userInteractionEnabled = NO;
+        [self addSubview:_rightLine];
+
+        _pillButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        _pillButton.backgroundColor = [UIColor clearColor];
+        [_pillButton addTarget:self action:@selector(_handlePillTap) forControlEvents:UIControlEventTouchUpInside];
+        [_pillButton addTarget:self action:@selector(_handlePillTouchDown) forControlEvents:UIControlEventTouchDown];
+        [_pillButton addTarget:self action:@selector(_handlePillTouchUp) forControlEvents:UIControlEventTouchCancel | UIControlEventTouchDragExit];
+        [self addSubview:_pillButton];
+
+        _capsuleView = [[UIView alloc] initWithFrame:CGRectZero];
+        _capsuleView.backgroundColor = capsuleBg;
+        _capsuleView.userInteractionEnabled = NO;
+        _capsuleView.layer.cornerRadius = 9.0;
+        if (@available(iOS 13.0, *)) {
+            _capsuleView.layer.cornerCurve = kCACornerCurveContinuous;
+        }
+        _capsuleView.layer.borderWidth = 1.0 / MAX(1.0, [UIScreen mainScreen].scale);
+        [_pillButton addSubview:_capsuleView];
+
+        _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _titleLabel.text = @"Notes";
+        _titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium];
+        _titleLabel.textColor = textColor;
+        [_capsuleView addSubview:_titleLabel];
+
+        _chevronView = [[UIImageView alloc] initWithFrame:CGRectZero];
+        _chevronView.tintColor = textColor;
+        _chevronView.contentMode = UIViewContentModeScaleAspectFit;
+        [_capsuleView addSubview:_chevronView];
+
+        [self _updateBorderColor];
+        [self refreshStateAnimated:NO];
+    }
+    return self;
+}
+
+- (void)_updateBorderColor {
+    BOOL isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    _capsuleView.layer.borderColor = (isDark
+        ? [UIColor colorWithWhite:1.0 alpha:0.16]
+        : [UIColor colorWithWhite:0.0 alpha:0.12]).CGColor;
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    [self _updateBorderColor];
+}
+
+- (void)_handlePillTouchDown {
+    [UIView animateWithDuration:0.12 animations:^{
+        self.capsuleView.transform = CGAffineTransformMakeScale(0.94, 0.94);
+        self.capsuleView.alpha = 0.75;
+    }];
+}
+
+- (void)_handlePillTouchUp {
+    [UIView animateWithDuration:0.18 animations:^{
+        self.capsuleView.transform = CGAffineTransformIdentity;
+        self.capsuleView.alpha = 1.0;
+    }];
+}
+
+- (void)_handlePillTap {
+    [self _handlePillTouchUp];
+    UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [gen impactOccurred];
+    if (self.onToggleNotes) {
+        self.onToggleNotes();
+    }
+}
+
+- (void)refreshStateAnimated:(BOOL)animated {
+    BOOL hideDropdown = crf_boolPref(kCRFHideMergedNotesDropdownKey);
+    self.pillButton.hidden = hideDropdown;
+    self.rightLine.hidden = hideDropdown;
+
+    BOOL collapsed = crf_isNotesCollapsed();
+    NSString *symName = collapsed ? @"chevron.down" : @"chevron.up";
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:9.0 weight:UIFontWeightSemibold];
+    UIImage *img = [UIImage systemImageNamed:symName withConfiguration:cfg];
+
+    if (animated) {
+        [UIView transitionWithView:self.chevronView
+                          duration:0.2
+                           options:UIViewAnimationOptionTransitionCrossDissolve
+                        animations:^{
+                            self.chevronView.image = img;
+                        }
+                        completion:nil];
+    } else {
+        self.chevronView.image = img;
+    }
+    [self setNeedsLayout];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    [self _updateBorderColor];
+
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    CGFloat hairline = 1.0 / MAX(1.0, [UIScreen mainScreen].scale);
+
+    if (crf_boolPref(kCRFHideMergedNotesDropdownKey)) {
+        self.leftLine.frame = CGRectMake(0.0, (h - hairline) * 0.5, w, hairline);
+        return;
+    }
+
+    [self.titleLabel sizeToFit];
+    CGFloat labelW = ceil(self.titleLabel.bounds.size.width);
+    CGFloat labelH = ceil(self.titleLabel.bounds.size.height);
+    CGFloat iconSize = 10.0;
+    CGFloat spacing = 4.0;
+    CGFloat padX = 9.5;
+    CGFloat capsuleH = 18.0;
+    CGFloat capsuleW = padX + labelW + spacing + iconSize + padX;
+
+    CGFloat buttonW = capsuleW + 24.0;
+    CGFloat buttonH = MAX(h, 24.0);
+    self.pillButton.frame = CGRectMake((w - buttonW) * 0.5, (h - buttonH) * 0.5, buttonW, buttonH);
+    self.capsuleView.frame = CGRectMake((buttonW - capsuleW) * 0.5, (buttonH - capsuleH) * 0.5, capsuleW, capsuleH);
+    self.capsuleView.layer.cornerRadius = capsuleH * 0.5;
+
+    self.titleLabel.frame = CGRectMake(padX, (capsuleH - labelH) * 0.5, labelW, labelH);
+    self.chevronView.frame = CGRectMake(padX + labelW + spacing, (capsuleH - iconSize) * 0.5, iconSize, iconSize);
+
+    CGFloat gap = 8.0;
+    CGFloat capsuleMinX = CGRectGetMinX(self.pillButton.frame) + CGRectGetMinX(self.capsuleView.frame);
+    CGFloat capsuleMaxX = capsuleMinX + capsuleW;
+    CGFloat lineY = (h - hairline) * 0.5;
+
+    self.leftLine.frame = CGRectMake(0.0, lineY, MAX(0.0, capsuleMinX - gap), hairline);
+    self.rightLine.frame = CGRectMake(MIN(w, capsuleMaxX + gap), lineY, MAX(0.0, w - (capsuleMaxX + gap)), hairline);
+}
+
+@end
 
 // MARK: - Main Feed Reels, End-of-Feed, Spinner & Merged-Mode Post Filter
 
@@ -190,6 +431,34 @@ static id crf_objectsForListAdapter(id self, SEL _cmd, id listAdapter) {
         }
     }
     return filtered;
+}
+
+// MARK: - Direct Inbox Notes Tray Live Collapsible Filter (IGDirectInboxListAdapterDataSource)
+
+static IMP orig_directInboxObjectsForListAdapter = NULL;
+
+static id crf_directInboxObjectsForListAdapter(id self, SEL _cmd, id listAdapter) {
+    id (*origFn)(id, SEL, id) = (id (*)(id, SEL, id))orig_directInboxObjectsForListAdapter;
+    id result = origFn ? origFn(self, _cmd, listAdapter) : nil;
+    if (![result isKindOfClass:[NSArray class]]) return result;
+
+    if (!crf_isNotesCollapsed()) {
+        return result;
+    }
+
+    NSArray *arr = (NSArray *)result;
+    NSMutableArray *kept = [NSMutableArray arrayWithCapacity:arr.count];
+    BOOL changed = NO;
+    for (id obj in arr) {
+        NSString *clsName = NSStringFromClass([obj class]);
+        if (clsName && ([clsName isEqualToString:@"IGDirectNotesTrayRowViewModel"] ||
+                        [clsName containsString:@"NotesTrayRow"])) {
+            changed = YES;
+            continue;
+        }
+        [kept addObject:obj];
+    }
+    return changed ? [kept copy] : result;
 }
 
 // MARK: - Pure ObjC Tab Surface Filtering (100% JIT-less Safe, Fixes Swipe-Through-Reels & Tab Highlight)
@@ -547,12 +816,173 @@ static void crf_mainHeaderLayoutSubviews(UIView *self, SEL _cmd) {
     }
 }
 
-// MARK: - Stories + Messages Merged Mode (Cold-Launch Lazy Init + Lock Container Swipe)
+// MARK: - Stories + Messages Merged Mode (Cold-Launch Lazy Init, Divider + Notes Dropdown, & Refresh Sync)
 
-static const void *kCRFMergedInboxVCKey = &kCRFMergedInboxVCKey;
+static const void *kCRFMergedInboxVCKey      = &kCRFMergedInboxVCKey;
+static const void *kCRFMergedDividerViewKey  = &kCRFMergedDividerViewKey;
 static const void *kCRFMergedAcquiredFlagKey = &kCRFMergedAcquiredFlagKey;
-static IMP orig_directInboxViewDidLayout = NULL;
+
+static IMP orig_directInboxViewDidLayout   = NULL;
+static IMP orig_directInboxPTRIfPossible   = NULL;
 static IMP orig_scrollingContainerDidScroll = NULL;
+static IMP orig_refreshCtrlStartLoading    = NULL;
+static IMP orig_refreshCtrlLayoutSubviews  = NULL;
+static IMP orig_refreshCtrlDidEndDragging  = NULL;
+static IMP orig_mainFeedScrollToTopTab     = NULL;
+static IMP orig_mainFeedStoryDidUpdate     = NULL;
+
+static void crf_layoutMergedStoriesAndMessages(UIViewController *mainFeedVC);
+
+// Returns YES if the given IGRefreshControl belongs to IGMainFeedViewController
+static BOOL crf_isMainFeedRefreshControl(UIView *rc) {
+    if (!rc) return NO;
+    @try {
+        Class feedCls = objc_getClass("IGMainFeedViewController");
+        if (!feedCls) return NO;
+        SEL delSel = @selector(delegate);
+        if ([rc respondsToSelector:delSel]) {
+            id del = ((id (*)(id, SEL))objc_msgSend)(rc, delSel);
+            if (del && [del isKindOfClass:feedCls]) return YES;
+        }
+        UIView *sv = rc.superview;
+        if ([sv isKindOfClass:[UIScrollView class]]) {
+            id svDel = [(UIScrollView *)sv delegate];
+            if (svDel && [svDel isKindOfClass:feedCls]) return YES;
+        }
+    } @catch (__unused NSException *ex) {
+    }
+    return NO;
+}
+
+static void crf_refreshStoriesSilentlyOnMainFeed(UIViewController *mainFeedVC) {
+    if (!mainFeedVC) return;
+    @try {
+        SEL refSel = NSSelectorFromString(@"refreshFeedWithFetchReason:animated:");
+        if ([mainFeedVC respondsToSelector:refSel]) {
+            ((void (*)(id, SEL, NSInteger, BOOL))objc_msgSend)(mainFeedVC, refSel, 3, NO);
+        }
+        SEL reloadSel = NSSelectorFromString(@"reloadStoryTray");
+        if ([mainFeedVC respondsToSelector:reloadSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(mainFeedVC, reloadSel);
+        }
+    } @catch (__unused NSException *ex) {
+    }
+}
+
+// Suppress IGRefreshControl vertical shift & spinner on IGMainFeedViewController in Merged Mode
+static void crf_refreshCtrlStartLoading(UIView *self, SEL _cmd, BOOL animated) {
+    if (crf_boolPref(kCRFMergedStoriesMsgsKey) && crf_isMainFeedRefreshControl(self)) {
+        self.hidden = YES;
+        self.alpha = 0.0;
+        self.userInteractionEnabled = NO;
+        return;
+    }
+    void (*origFn)(id, SEL, BOOL) = (void (*)(id, SEL, BOOL))orig_refreshCtrlStartLoading;
+    if (origFn) origFn(self, _cmd, animated);
+}
+
+static void crf_refreshCtrlLayoutSubviews(UIView *self, SEL _cmd) {
+    void (*origFn)(id, SEL) = (void (*)(id, SEL))orig_refreshCtrlLayoutSubviews;
+    if (origFn) origFn(self, _cmd);
+    if (crf_boolPref(kCRFMergedStoriesMsgsKey) && crf_isMainFeedRefreshControl(self)) {
+        self.hidden = YES;
+        self.alpha = 0.0;
+        self.userInteractionEnabled = NO;
+    }
+}
+
+// When pulling down on the Messages list in Merged Mode, also refresh Stories!
+static void crf_refreshCtrlDidEndDragging(UIView *self, SEL _cmd) {
+    NSInteger stateBefore = 0;
+    SEL stateSel = NSSelectorFromString(@"refreshState");
+    if ([self respondsToSelector:stateSel]) {
+        stateBefore = ((NSInteger (*)(id, SEL))objc_msgSend)(self, stateSel);
+    }
+
+    void (*origFn)(id, SEL) = (void (*)(id, SEL))orig_refreshCtrlDidEndDragging;
+    if (origFn) origFn(self, _cmd);
+
+    if (crf_boolPref(kCRFMergedStoriesMsgsKey) && [self respondsToSelector:stateSel]) {
+        NSInteger stateAfter = ((NSInteger (*)(id, SEL))objc_msgSend)(self, stateSel);
+        if (stateBefore == 0 && stateAfter != 0) {
+            @try {
+                SEL delSel = @selector(delegate);
+                id del = [self respondsToSelector:delSel] ? ((id (*)(id, SEL))objc_msgSend)(self, delSel) : nil;
+                if ([del isKindOfClass:[UIViewController class]]) {
+                    UIViewController *parent = [(UIViewController *)del parentViewController];
+                    if (parent && [NSStringFromClass([parent class]) isEqualToString:@"IGMainFeedViewController"]) {
+                        crf_refreshStoriesSilentlyOnMainFeed(parent);
+                    }
+                }
+            } @catch (__unused NSException *ex) {
+            }
+        }
+    }
+}
+
+static void crf_directInboxPTRIfPossible(UIViewController *self, SEL _cmd) {
+    void (*origFn)(id, SEL) = (void (*)(id, SEL))orig_directInboxPTRIfPossible;
+    if (origFn) origFn(self, _cmd);
+
+    if (crf_boolPref(kCRFMergedStoriesMsgsKey)) {
+        UIViewController *parent = self.parentViewController;
+        if (parent && [NSStringFromClass([parent class]) isEqualToString:@"IGMainFeedViewController"]) {
+            crf_refreshStoriesSilentlyOnMainFeed(parent);
+        }
+    }
+}
+
+// Clean in-place Stories + Chats refresh when tapping the Home icon in Merged Mode (zero downward overlap!)
+static void crf_mainFeedScrollToTopTab(UIViewController *self, SEL _cmd) {
+    if (!crf_boolPref(kCRFMergedStoriesMsgsKey)) {
+        void (*origFn)(id, SEL) = (void (*)(id, SEL))orig_mainFeedScrollToTopTab;
+        if (origFn) origFn(self, _cmd);
+        return;
+    }
+
+    @try {
+        // 1. Scroll horizontal Stories tray back to the front
+        SEL frontSel = NSSelectorFromString(@"scrollTrayToFrontAnimated:");
+        if ([self respondsToSelector:frontSel]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(self, frontSel, YES);
+        }
+
+        // 2. Refresh Stories in place without triggering _refreshControl downward inset shift
+        crf_refreshStoriesSilentlyOnMainFeed(self);
+
+        // 3. Also scroll embedded Messages list smoothly to top
+        UIViewController *inboxVC = objc_getAssociatedObject(self, kCRFMergedInboxVCKey);
+        SEL inboxTopSel = NSSelectorFromString(@"scrollToTopAnimated:");
+        if (inboxVC && [inboxVC respondsToSelector:inboxTopSel]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(inboxVC, inboxTopSel, YES);
+        }
+
+        // 4. Keep feedCV locked cleanly at its resting top offset
+        Ivar ivFeedCV = class_getInstanceVariable([self class], "_collectionView");
+        UICollectionView *feedCV = ivFeedCV ? object_getIvar(self, ivFeedCV) : nil;
+        if ([feedCV isKindOfClass:[UICollectionView class]]) {
+            CGFloat restingY = -feedCV.adjustedContentInset.top;
+            if (fabs(feedCV.contentOffset.y - restingY) > 0.5) {
+                [feedCV setContentOffset:CGPointMake(0.0, restingY) animated:NO];
+            }
+        }
+
+        crf_layoutMergedStoriesAndMessages(self);
+    } @catch (__unused NSException *ex) {
+    }
+}
+
+static void crf_mainFeedStoryDidUpdate(UIViewController *self, SEL _cmd, id ctrl, NSInteger type, double dur, id token, id key, NSUInteger trig) {
+    void (*origFn)(id, SEL, id, NSInteger, double, id, id, NSUInteger) =
+        (void (*)(id, SEL, id, NSInteger, double, id, id, NSUInteger))orig_mainFeedStoryDidUpdate;
+    if (origFn) origFn(self, _cmd, ctrl, type, dur, token, key, trig);
+
+    if (crf_boolPref(kCRFMergedStoriesMsgsKey)) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            crf_layoutMergedStoriesAndMessages(self);
+        });
+    }
+}
 
 static void crf_scrollingContainerDidScroll(UIViewController *self, SEL _cmd, UIScrollView *scrollView) {
     if (crf_boolPref(kCRFMergedStoriesMsgsKey) &&
@@ -561,7 +991,6 @@ static void crf_scrollingContainerDidScroll(UIViewController *self, SEL _cmd, UI
         @try {
             UICollectionView *cv = (UICollectionView *)scrollView;
             NSInteger count = [cv numberOfItemsInSection:0];
-            // Items in classic container: [Camera(0), TabBar(1), Direct(2)] or [TabBar(0), Direct(1)]
             if (count >= 2 && cv.bounds.size.width > 0.0) {
                 NSInteger tabBarIndex = (count >= 3) ? 1 : 0;
                 CGFloat maxAllowedX = (CGFloat)tabBarIndex * cv.bounds.size.width;
@@ -618,8 +1047,6 @@ static UINavigationController *crf_forceInitDirectInboxOnScrollingContainer(UIVi
             return (UINavigationController *)nav;
         }
 
-        // Trigger IGMainAppScrollingContainerViewController's lazy Direct builder (0x10014fb80 -> 0x100137a60)
-        // without changing scroll offset!
         Ivar ivCV = class_getInstanceVariable([containerVC class], "_collectionView");
         UICollectionView *cv = ivCV ? object_getIvar(containerVC, ivCV) : nil;
         if ([cv isKindOfClass:[UICollectionView class]]) {
@@ -696,39 +1123,111 @@ static UIViewController *crf_findOrAcquireDirectInboxVC(UIViewController *mainFe
     return inboxVC;
 }
 
+static void crf_toggleInboxNotesLive(UIViewController *mainFeedVC, CRFStoriesDividerView *divider) {
+    BOOL nextCollapsed = !crf_isNotesCollapsed();
+    crf_setNotesCollapsed(nextCollapsed);
+    [divider refreshStateAnimated:YES];
+
+    UIViewController *inboxVC = objc_getAssociatedObject(mainFeedVC, kCRFMergedInboxVCKey);
+    if (!inboxVC) return;
+
+    @try {
+        Ivar ivDS = class_getInstanceVariable([inboxVC class], "_inboxListAdapterDataSource");
+        id ds = ivDS ? object_getIvar(inboxVC, ivDS) : nil;
+        SEL reloadSel = NSSelectorFromString(@"reloadList");
+        if (ds && [ds respondsToSelector:reloadSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(ds, reloadSel);
+        }
+
+        Ivar ivAdapter = class_getInstanceVariable([inboxVC class], "_listAdapter");
+        id adapter = ivAdapter ? object_getIvar(inboxVC, ivAdapter) : nil;
+        SEL updSel = NSSelectorFromString(@"performUpdatesAnimated:completion:");
+        if (adapter && [adapter respondsToSelector:updSel]) {
+            ((void (*)(id, SEL, BOOL, id))objc_msgSend)(adapter, updSel, YES, nil);
+        }
+    } @catch (__unused NSException *ex) {
+    }
+}
+
+static CRFStoriesDividerView *crf_findOrCreateDividerView(UIViewController *mainFeedVC) {
+    CRFStoriesDividerView *divider = objc_getAssociatedObject(mainFeedVC, kCRFMergedDividerViewKey);
+    if (!divider) {
+        divider = [[CRFStoriesDividerView alloc] initWithFrame:CGRectZero];
+        __weak UIViewController *weakFeed = mainFeedVC;
+        __weak CRFStoriesDividerView *weakDiv = divider;
+        divider.onToggleNotes = ^{
+            UIViewController *strongFeed = weakFeed;
+            CRFStoriesDividerView *strongDiv = weakDiv;
+            if (strongFeed && strongDiv) {
+                crf_toggleInboxNotesLive(strongFeed, strongDiv);
+            }
+        };
+        [mainFeedVC.view addSubview:divider];
+        objc_setAssociatedObject(mainFeedVC, kCRFMergedDividerViewKey, divider, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return divider;
+}
+
 static void crf_layoutMergedStoriesAndMessages(UIViewController *mainFeedVC) {
     if (!mainFeedVC || !crf_boolPref(kCRFMergedStoriesMsgsKey)) return;
     @try {
         UIViewController *inboxVC = crf_findOrAcquireDirectInboxVC(mainFeedVC);
         if (!inboxVC) return;
 
+        // Keep IGMainFeedViewController's own _refreshControl hidden so Stories never shift down
+        Ivar ivRC = class_getInstanceVariable([mainFeedVC class], "_refreshControl");
+        UIView *feedRC = ivRC ? object_getIvar(mainFeedVC, ivRC) : nil;
+        if ([feedRC isKindOfClass:[UIView class]]) {
+            feedRC.hidden = YES;
+            feedRC.alpha = 0.0;
+            feedRC.userInteractionEnabled = NO;
+        }
+
         Ivar ivFeedCV = class_getInstanceVariable([mainFeedVC class], "_collectionView");
         UICollectionView *feedCV = ivFeedCV ? object_getIvar(mainFeedVC, ivFeedCV) : nil;
 
-        CGFloat topY = 0.0;
+        CGFloat storiesBottomY = 0.0;
         if ([feedCV isKindOfClass:[UICollectionView class]]) {
-            feedCV.scrollEnabled = NO; // Keep Stories tray pinned cleanly at the top
+            feedCV.scrollEnabled = NO;
+            CGFloat restingOffsetY = -feedCV.adjustedContentInset.top;
+            if (feedCV.adjustedContentInset.top > 0.0 && fabs(feedCV.contentOffset.y - restingOffsetY) > 0.5) {
+                feedCV.contentOffset = CGPointMake(0.0, restingOffsetY);
+            }
             for (UICollectionViewCell *cell in feedCV.visibleCells) {
                 CGRect r = [feedCV convertRect:cell.frame toView:mainFeedVC.view];
-                if (CGRectGetMaxY(r) > topY) {
-                    topY = CGRectGetMaxY(r);
+                if (CGRectGetMaxY(r) > storiesBottomY) {
+                    storiesBottomY = CGRectGetMaxY(r);
                 }
             }
         }
-        if (topY < 90.0) {
-            topY = mainFeedVC.view.safeAreaInsets.top + 44.0 + 108.0;
+        if (storiesBottomY < 90.0) {
+            storiesBottomY = mainFeedVC.view.safeAreaInsets.top + 44.0 + 108.0;
         }
 
         CGFloat width = mainFeedVC.view.bounds.size.width;
-        CGFloat height = MAX(0.0, mainFeedVC.view.bounds.size.height - topY);
-        CGRect desired = CGRectMake(0.0, topY, width, height);
-        if (!CGRectEqualToRect(inboxVC.view.frame, desired)) {
-            inboxVC.view.frame = desired;
+        BOOL hideDropdown = crf_boolPref(kCRFHideMergedNotesDropdownKey);
+        CGFloat dividerHeight = hideDropdown ? 1.0 : 24.0;
+
+        CRFStoriesDividerView *divider = crf_findOrCreateDividerView(mainFeedVC);
+        CGRect desiredDivFrame = CGRectMake(0.0, storiesBottomY, width, dividerHeight);
+        if (!CGRectEqualToRect(divider.frame, desiredDivFrame)) {
+            divider.frame = desiredDivFrame;
+        }
+        [divider refreshStateAnimated:NO];
+
+        CGFloat inboxTopY = storiesBottomY + dividerHeight;
+        CGFloat inboxHeight = MAX(0.0, mainFeedVC.view.bounds.size.height - inboxTopY);
+        CGRect desiredInboxFrame = CGRectMake(0.0, inboxTopY, width, inboxHeight);
+        if (!CGRectEqualToRect(inboxVC.view.frame, desiredInboxFrame)) {
+            inboxVC.view.frame = desiredInboxFrame;
             [inboxVC.view setNeedsLayout];
         }
         inboxVC.view.clipsToBounds = YES;
 
-        // Ensure header view stays above inboxVC.view
+        [mainFeedVC.view bringSubviewToFront:inboxVC.view];
+        [mainFeedVC.view bringSubviewToFront:divider];
+
+        // Ensure top app header view stays above everything
         for (UIView *sub in mainFeedVC.view.subviews) {
             NSString *sc = NSStringFromClass([sub class]);
             if ([sc containsString:@"HeaderView"]) {
@@ -746,7 +1245,6 @@ static void crf_mainFeedViewDidAppear(UIViewController *self, SEL _cmd, BOOL ani
     void (*origFn)(id, SEL, BOOL) = (void (*)(id, SEL, BOOL))orig_mainFeedViewDidAppear;
     if (origFn) origFn(self, _cmd, animated);
 
-    // Refresh feed adapter if strict Reels hiding is on (catches cached feed items after Start on Messages Tab)
     if (!crf_boolPref(kCRFMergedStoriesMsgsKey) && crf_boolPref(kCRFHideFeedReelsKey)) {
         @try {
             Ivar ivAdapter = class_getInstanceVariable([self class], "_listAdapter");
@@ -761,6 +1259,18 @@ static void crf_mainFeedViewDidAppear(UIViewController *self, SEL _cmd, BOOL ani
 
     crf_layoutMergedStoriesAndMessages(self);
     if (crf_boolPref(kCRFMergedStoriesMsgsKey)) {
+        @try {
+            UIViewController *inboxVC = objc_getAssociatedObject(self, kCRFMergedInboxVCKey);
+            if (inboxVC) {
+                Ivar ivAdapter = class_getInstanceVariable([inboxVC class], "_listAdapter");
+                id adapter = ivAdapter ? object_getIvar(inboxVC, ivAdapter) : nil;
+                SEL updSel = NSSelectorFromString(@"performUpdatesAnimated:completion:");
+                if (adapter && [adapter respondsToSelector:updSel]) {
+                    ((void (*)(id, SEL, BOOL, id))objc_msgSend)(adapter, updSel, NO, nil);
+                }
+            }
+        } @catch (__unused NSException *ex) {
+        }
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             crf_layoutMergedStoriesAndMessages(self);
         });
@@ -927,7 +1437,7 @@ static id crf_interfaceDefaultSettings(id self, SEL _cmd) {
         NSMutableDictionary *m = [res mutableCopy];
         NSArray<NSString *> *keys = @[
             kCRFHideFeedReelsKey, kCRFHideEndOfFeedKey, kCRFHideFeedSpinnerKey,
-            kCRFMergedStoriesMsgsKey,
+            kCRFMergedStoriesMsgsKey, kCRFHideMergedNotesDropdownKey,
             kCRFShowMessagesTabKey, kCRFStartOnMessagesKey, kCRFHideTopCreateKey,
             kCRFHideDMCallsKey, kCRFHideDMBlendKey, kCRFHideDMLabelKey
         ];
@@ -984,6 +1494,7 @@ static id crf_settingsControllerWithSections(id self, SEL _cmd, id title, id con
                         id (*findFn)(id, SEL, id) = (id (*)(id, SEL, id))objc_msgSend;
                         if (findFn(section, findSel, @"rgFeedHideSuggestedReels") != nil) {
                             crf_addSwitchToSection(section, switchCellCls, findSel, cellSel, addCellSel, @"Stories + Messages Merged Mode (Relaunch)", kCRFMergedStoriesMsgsKey);
+                            crf_addSwitchToSection(section, switchCellCls, findSel, cellSel, addCellSel, @"Separator Only (Hide Notes Dropdown)", kCRFHideMergedNotesDropdownKey);
                             crf_addSwitchToSection(section, switchCellCls, findSel, cellSel, addCellSel, @"Hide All Feed Reels (Strict)", kCRFHideFeedReelsKey);
                             crf_addSwitchToSection(section, switchCellCls, findSel, cellSel, addCellSel, @"Hide 'Caught Up' Banner", kCRFHideEndOfFeedKey);
                             crf_addSwitchToSection(section, switchCellCls, findSel, cellSel, addCellSel, @"Hide Empty Feed Spinner", kCRFHideFeedSpinnerKey);
@@ -1016,12 +1527,33 @@ static void crf_installFeedAndViewHooksIfNeeded(void) {
         if (m) orig_objectsForListAdapter = method_setImplementation(m, (IMP)crf_objectsForListAdapter);
     }
 
+    Class inboxDS = objc_getClass("IGDirectInboxListAdapterDataSource");
+    if (inboxDS && !orig_directInboxObjectsForListAdapter) {
+        Method m = class_getInstanceMethod(inboxDS, NSSelectorFromString(@"objectsForListAdapter:"));
+        if (m) orig_directInboxObjectsForListAdapter = method_setImplementation(m, (IMP)crf_directInboxObjectsForListAdapter);
+    }
+
     Class feedVC = objc_getClass("IGMainFeedViewController");
     if (feedVC && !orig_mainFeedViewDidAppear) {
         Method mDid = class_getInstanceMethod(feedVC, @selector(viewDidAppear:));
         if (mDid) orig_mainFeedViewDidAppear = method_setImplementation(mDid, (IMP)crf_mainFeedViewDidAppear);
         Method mLay = class_getInstanceMethod(feedVC, @selector(viewDidLayoutSubviews));
         if (mLay) orig_mainFeedViewDidLayout = method_setImplementation(mLay, (IMP)crf_mainFeedViewDidLayout);
+        Method mTop = class_getInstanceMethod(feedVC, NSSelectorFromString(@"scrollToTopOnTappedTabBar"));
+        if (mTop) orig_mainFeedScrollToTopTab = method_setImplementation(mTop, (IMP)crf_mainFeedScrollToTopTab);
+        SEL storyUpdSel = NSSelectorFromString(@"storyDataController:didUpdateWithRefreshType:updateDuration:storyRankToken:deliveryLoggingKey:prefetchTrigger:");
+        Method mStoryUpd = class_getInstanceMethod(feedVC, storyUpdSel);
+        if (mStoryUpd) orig_mainFeedStoryDidUpdate = method_setImplementation(mStoryUpd, (IMP)crf_mainFeedStoryDidUpdate);
+    }
+
+    Class rcCls = objc_getClass("IGRefreshControl");
+    if (rcCls && !orig_refreshCtrlStartLoading) {
+        Method mStart = class_getInstanceMethod(rcCls, NSSelectorFromString(@"startLoadingAnimated:"));
+        if (mStart) orig_refreshCtrlStartLoading = method_setImplementation(mStart, (IMP)crf_refreshCtrlStartLoading);
+        Method mLay = class_getInstanceMethod(rcCls, @selector(layoutSubviews));
+        if (mLay) orig_refreshCtrlLayoutSubviews = method_setImplementation(mLay, (IMP)crf_refreshCtrlLayoutSubviews);
+        Method mEndDrag = class_getInstanceMethod(rcCls, NSSelectorFromString(@"scrollViewDidEndDragging"));
+        if (mEndDrag) orig_refreshCtrlDidEndDragging = method_setImplementation(mEndDrag, (IMP)crf_refreshCtrlDidEndDragging);
     }
 }
 
@@ -1029,7 +1561,6 @@ static void crf_installEarlyHooks(void) {
     BOOL mergedMode = crf_boolPref(kCRFMergedStoriesMsgsKey);
     BOOL enableDirectTab = !mergedMode && crf_boolPref(kCRFShowMessagesTabKey);
 
-    // Attach feed Reels / Merged-Mode filter immediately at startup (before cached feed deserialization)
     crf_installFeedAndViewHooksIfNeeded();
 
     if (enableDirectTab) {
@@ -1100,6 +1631,9 @@ static void crf_installEarlyHooks(void) {
     if (directInboxCls) {
         Method mInbLay = class_getInstanceMethod(directInboxCls, @selector(viewDidLayoutSubviews));
         if (mInbLay) orig_directInboxViewDidLayout = method_setImplementation(mInbLay, (IMP)crf_directInboxViewDidLayout);
+
+        Method mPTR = class_getInstanceMethod(directInboxCls, NSSelectorFromString(@"_pullToRefreshIfPossible"));
+        if (mPTR) orig_directInboxPTRIfPossible = method_setImplementation(mPTR, (IMP)crf_directInboxPTRIfPossible);
     }
 
     Method mRight = class_getInstanceMethod([UINavigationItem class], @selector(setRightBarButtonItems:animated:));
