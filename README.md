@@ -56,7 +56,11 @@ tweak/
 
 ### Prerequisites
 - macOS with Xcode Command Line Tools (`clang`, `codesign`, `xcrun`)
-- An extracted `Instagram.app` (v376.0.0 with Regram) in `work/Payload/Instagram.app`
+- **Your own Instagram v376.0.0 + Regram `.ipa`** extracted into `work/Payload/Instagram.app` (copyrighted app binaries are intentionally excluded from this repository).
+- **Notes on Compatibility & Networking:**
+  - The `FBSharedFramework` offset (`0x2fdb58`) in `patch_ipa.py` is specific to **Instagram v376.0.0**, whereas the Objective-C runtime hooks in `ClassicReelsFix.m` are version-agnostic as long as the underlying class/selector names match.
+  - Sideloading via **LiveContainer + your own signing certificate** avoids anti-revoke DNS profiles or VPN tunnels, so cellular traffic routes directly to Instagram's servers.
+  - *(Why the name? `ClassicReelsFix` started as a targeted fix for Regram's feed Reels hiding and classic pure-black dark mode before growing into a full companion tweak.)*
 
 ### 1. Compile `ClassicReelsFix.dylib`
 ```bash
